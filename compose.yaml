@@ -1,0 +1,8 @@
+services:
+  tokenhol:
+    build: .
+    container_name: tokenhol
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
