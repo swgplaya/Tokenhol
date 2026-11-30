@@ -132,7 +132,7 @@ def test_ignore_expired_window_on_first_run():
 
 
 def test_reset_not_repeated():
-    limit = RateLimit(300, 100, 1000)
+    limit = RateLimit(300, 0, None)
     next_reset, due = plan_reset(1000, limit, 1000)
 
     assert due
@@ -167,3 +167,41 @@ def test_corrupt_state(tmp_path):
 
     with pytest.raises(RuntimeError):
         load_state(path)
+
+
+def test_wait_for_confirmed_reset():
+    limit = RateLimit(300, 100, 1000)
+
+    assert plan_reset(1000, limit, 1001) == (1000, False)
+
+
+def test_confirmed_reset_after_delay():
+    stale = RateLimit(300, 100, 1000)
+    fresh = RateLimit(300, 0, None)
+
+    pending, notify = plan_reset(1000, stale, 1001)
+
+    assert pending == 1000
+    assert not notify
+    assert plan_reset(pending, fresh, 1010) == (None, True)
+
+
+def test_missing_timestamp_after_deadline():
+    limit = RateLimit(300, 80, None)
+
+    assert plan_reset(1000, limit, 1001) == (1000, False)
+
+
+def test_confirmed_new_window():
+    limit = RateLimit(300, 15, 3000)
+
+    assert plan_reset(1000, limit, 1500) == (3000, True)
+
+
+def test_confirmed_reset_not_repeated():
+    limit = RateLimit(300, 15, 3000)
+
+    pending, notify = plan_reset(1000, limit, 1500)
+
+    assert notify
+    assert plan_reset(pending, limit, 1501) == (3000, False)

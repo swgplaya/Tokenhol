@@ -7,22 +7,105 @@ usage limit resets.
 
 ## Features
 
-- Five-hour limit reset notifications.
-- Weekly limit reset notifications.
-- Persistent notification state.
+- Five-hour and weekly Codex usage limit monitoring.
+- Notifications after confirmed limit resets.
+- Persistent JSON notification state.
+- Official Codex App Server integration.
+- Telegram Bot API integration.
 - Docker Compose deployment.
 
-## Development status
+No database. No Telegram bot framework. No separate OpenAI API key.
 
-Under development. Not yet functional.
+## Requirements
 
-## Stack
+- Docker with Docker Compose v2.
+- A ChatGPT account with Codex access.
+- A Telegram bot token from BotFather.
+- Your Telegram chat ID.
+- Network access to OpenAI and Telegram.
 
-- Python
-- Codex App Server
-- Telegram Bot API
-- HTTPX
-- Docker
+## Installation
+
+```bash
+git clone https://github.com/swgplaya/Tokenhol.git
+cd Tokenhol
+cp .env.example .env
+chmod 600 .env
+nano .env
+```
+
+Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.
+
+Build the image:
+
+```bash
+docker compose build
+```
+
+Enable device code authentication in your ChatGPT security
+settings and authenticate:
+
+```bash
+docker compose run --rm tokenhol codex login --device-auth
+```
+
+Check authentication and current limits:
+
+```bash
+docker compose run --rm tokenhol codex login status
+docker compose run --rm tokenhol python -m tokenhol
+```
+
+Send a test notification:
+
+```bash
+docker compose run --rm tokenhol python -m tokenhol --telegram-test
+```
+
+Start the monitor:
+
+```bash
+docker compose up -d
+docker compose logs -f tokenhol
+```
+
+## Management
+
+Stop the monitor:
+
+```bash
+docker compose stop
+```
+
+Update:
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+## Security
+
+Tokenhol runs as a non-root user and exposes no incoming ports.
+
+Codex credentials and notification state are stored in separate
+persistent Docker volumes.
+
+Do not publish your .env file or Codex credentials.
+Do not run docker compose down -v unless you intend to delete
+the saved authorization and notification state.
+
+Only run this application on infrastructure you trust.
+
+## Development
+
+Python 3.12 or newer:
+
+```bash
+python -m pip install -e ".[dev]"
+python -m ruff check .
+python -m pytest -v
+```
 
 ## License
 

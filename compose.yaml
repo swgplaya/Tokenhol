@@ -1,8 +1,34 @@
 services:
   tokenhol:
-    build: .
+    build:
+      context: .
+      args:
+        CODEX_VERSION: ${CODEX_VERSION:-latest}
+
     container_name: tokenhol
+    restart: unless-stopped
+    init: true
+
     env_file:
       - .env
+
+    environment:
+      CODEX_EXECUTABLE: codex
+      STATE_FILE: /app/data/state.json
+
     volumes:
-      - ./data:/app/data
+      - codex_auth:/home/tokenhol/.codex
+      - tokenhol_data:/app/data
+
+    security_opt:
+      - no-new-privileges:true
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  codex_auth:
+  tokenhol_data:

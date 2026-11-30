@@ -314,42 +314,53 @@ def plan_reset(
     limit: RateLimit,
     now: int,
 ) -> tuple[int | None, bool]:
-    """Return the next pending reset and notification decision."""
+    """Track pending resets and wait for confirmation."""
 
-    due = previous is not None and previous <= now
     current = limit.resets_at
+    due = previous is not None and previous <= now
 
-    if current is not None and current > now and limit.used_percent > 0:
-        return current, due
-
-    if current is None and not due and limit.used_percent > 0:
-        return previous, False
-
-    return None, due
-
-
-def reset_message(limit: RateLimit, previous: int) -> str:
-    """Distinguish confirmed resets from scheduled reset times."""
-
-    confirmed = limit.used_percent == 0 or (
-        limit.resets_at is not None
-        and limit.resets_at > previous
-    )
-
-    if confirmed:
-        remaining = max(0, 100 - limit.used_percent)
-
-        return (
-            f"Tokenhol\n\n"
-            f"{limit.name} Codex limit reset!\n"
-            f"Remaining: {remaining}%\n\n"
-            f"Time to relapse responsibly."
+    if due:
+        confirmed = limit.used_percent == 0 or (
+            current is not None
+            and current > now
+            and current > previous
         )
 
+        if not confirmed:
+            return previous, False
+
+        if (
+            current is not None
+            and current > now
+            and limit.used_percent > 0
+        ):
+            return current, True
+
+        return None, True
+
+    if (
+        current is not None
+        and current > now
+        and limit.used_percent > 0
+    ):
+        return current, False
+
+    if current is None and limit.used_percent > 0:
+        return previous, False
+
+    return None, False
+
+
+def reset_message(limit: RateLimit) -> str:
+    """Format a confirmed reset notification."""
+
+    remaining = max(0, 100 - limit.used_percent)
+
     return (
-        f"Tokenhol\n\n"
-        f"{limit.name} Codex reset time reached.\n"
-        f"Codex has not confirmed the reset yet."
+        "Tokenhol\n\n"
+        f"{limit.name} Codex limit reset!\n"
+        f"Remaining: {remaining}%\n\n"
+        "Time to relapse responsibly."
     )
 
 
@@ -464,7 +475,7 @@ async def monitor() -> None:
                             client,
                             token,
                             chat_id,
-                            reset_message(limit, previous),
+                            reset_message(limit),
                         )
                     except RuntimeError as exc:
                         print(
