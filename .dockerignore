@@ -16,3 +16,8 @@ auth.json
 data
 tests
 *.log
+
+
+# Telegram session credentials
+**/*.session
+**/*.session-*

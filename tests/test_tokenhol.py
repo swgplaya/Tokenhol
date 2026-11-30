@@ -1,6 +1,14 @@
 import pytest
 
-from tokenhol import __version__, format_reset, parse_rate_limits
+from tokenhol import (
+    RateLimit,
+    __version__,
+    format_reset,
+    load_state,
+    parse_rate_limits,
+    plan_reset,
+    save_state,
+)
 
 
 def make_window(duration, used=50, resets_at=1800000000):
@@ -101,3 +109,61 @@ def test_unsupported_window():
 
     with pytest.raises(RuntimeError):
         parse_rate_limits(result)
+
+
+def test_track_future_reset():
+    limit = RateLimit(300, 100, 2000)
+    assert plan_reset(None, limit, 1000) == (2000, False)
+
+
+def test_reset_notification():
+    limit = RateLimit(300, 0, None)
+    assert plan_reset(2000, limit, 2000) == (None, True)
+
+
+def test_new_window_after_reset():
+    limit = RateLimit(300, 10, 3000)
+    assert plan_reset(2000, limit, 2100) == (3000, True)
+
+
+def test_ignore_expired_window_on_first_run():
+    limit = RateLimit(300, 100, 1000)
+    assert plan_reset(None, limit, 2000) == (None, False)
+
+
+def test_reset_not_repeated():
+    limit = RateLimit(300, 100, 1000)
+    next_reset, due = plan_reset(1000, limit, 1000)
+
+    assert due
+    assert next_reset is None
+    assert plan_reset(next_reset, limit, 1001) == (None, False)
+
+
+def test_rescheduled_reset():
+    limit = RateLimit(300, 80, 3000)
+    assert plan_reset(2000, limit, 1000) == (3000, False)
+
+
+def test_unused_window():
+    limit = RateLimit(300, 0, 2000)
+    assert plan_reset(None, limit, 1000) == (None, False)
+
+
+def test_state_roundtrip(tmp_path):
+    path = tmp_path / "data" / "state.json"
+    state = {"300": 2000, "10080": 3000}
+
+    assert load_state(path) == {}
+
+    save_state(path, state)
+
+    assert load_state(path) == state
+
+
+def test_corrupt_state(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text("invalid json", encoding="utf-8")
+
+    with pytest.raises(RuntimeError):
+        load_state(path)

@@ -1,13 +1,18 @@
 """Tokenhol - Codex limit reset notifier."""
 
+import argparse
 import asyncio
 import json
 import os
 import shutil
 import sys
+import time
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
 
 __version__ = "0.1.0"
 
@@ -229,7 +234,280 @@ def format_reset(timestamp: int | None) -> str:
     )
 
 
-def main() -> None:
+def load_env() -> None:
+    """Load simple KEY=VALUE settings from .env."""
+
+    path = Path(".env")
+
+    if not path.is_file():
+        return
+
+    allowed = {
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_CHAT_ID",
+        "CODEX_EXECUTABLE",
+        "POLL_INTERVAL_SECONDS",
+        "STATE_FILE",
+    }
+
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+
+        if not line or line.startswith("#"):
+            continue
+
+        key, separator, value = line.partition("=")
+        key = key.strip()
+
+        if separator and key in allowed:
+            value = value.strip()
+
+            if len(value) >= 2 and value[0] == value[-1] in ("'", '"'):
+                value = value[1:-1]
+
+            os.environ.setdefault(key, value)
+
+
+def load_state(path: Path) -> dict[str, int]:
+    """Load pending reset timestamps."""
+
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+
+    try:
+        state = json.loads(raw)
+    except ValueError:
+        raise RuntimeError("Invalid state file") from None
+
+    if not isinstance(state, dict):
+        raise RuntimeError("Invalid state file")
+
+    for key, value in state.items():
+        if key not in {"300", "10080"}:
+            raise RuntimeError("Invalid state window")
+
+        if type(value) is not int or value <= 0:
+            raise RuntimeError("Invalid state timestamp")
+
+    return state
+
+
+def save_state(path: Path, state: dict[str, int]) -> None:
+    """Persist state using atomic file replacement."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    temporary = path.with_name(path.name + ".tmp")
+
+    temporary.write_text(
+        json.dumps(state, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    os.replace(temporary, path)
+
+
+def plan_reset(
+    previous: int | None,
+    limit: RateLimit,
+    now: int,
+) -> tuple[int | None, bool]:
+    """Return the next pending reset and notification decision."""
+
+    due = previous is not None and previous <= now
+    current = limit.resets_at
+
+    if current is not None and current > now and limit.used_percent > 0:
+        return current, due
+
+    if current is None and not due and limit.used_percent > 0:
+        return previous, False
+
+    return None, due
+
+
+def reset_message(limit: RateLimit, previous: int) -> str:
+    """Distinguish confirmed resets from scheduled reset times."""
+
+    confirmed = limit.used_percent == 0 or (
+        limit.resets_at is not None
+        and limit.resets_at > previous
+    )
+
+    if confirmed:
+        remaining = max(0, 100 - limit.used_percent)
+
+        return (
+            f"Tokenhol\n\n"
+            f"{limit.name} Codex limit reset!\n"
+            f"Remaining: {remaining}%\n\n"
+            f"Time to relapse responsibly."
+        )
+
+    return (
+        f"Tokenhol\n\n"
+        f"{limit.name} Codex reset time reached.\n"
+        f"Codex has not confirmed the reset yet."
+    )
+
+
+async def send_telegram(
+    client: httpx.AsyncClient,
+    token: str,
+    chat_id: int,
+    message: str,
+) -> None:
+    """Send a Telegram notification without exposing credentials."""
+
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+
+    try:
+        response = await client.post(
+            url,
+            json={
+                "chat_id": chat_id,
+                "text": message,
+            },
+        )
+
+        response.raise_for_status()
+        result = response.json()
+
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        raise RuntimeError(f"Telegram HTTP error: {status}") from None
+
+    except (httpx.RequestError, ValueError):
+        raise RuntimeError("Telegram request failed") from None
+
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        raise RuntimeError("Telegram rejected the message")
+
+
+async def telegram_test() -> None:
+    """Test Telegram Bot API connectivity."""
+
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+
+    try:
+        chat_id = int(os.getenv("TELEGRAM_CHAT_ID", "0"))
+    except ValueError:
+        raise RuntimeError("Invalid TELEGRAM_CHAT_ID") from None
+
+    if not token or chat_id == 0:
+        raise RuntimeError("Telegram token and chat ID are required")
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        await send_telegram(
+            client,
+            token,
+            chat_id,
+            "Tokenhol is alive!\n\n"
+            "Stay sober until your limits reset.",
+        )
+
+    print("Test notification sent successfully.", flush=True)
+
+
+async def monitor() -> None:
+    """Monitor Codex reset timestamps and notify Telegram."""
+
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+
+    if not token:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN is required")
+
+    try:
+        chat_id = int(os.getenv("TELEGRAM_CHAT_ID", "0"))
+        interval = int(os.getenv("POLL_INTERVAL_SECONDS", "300"))
+    except ValueError:
+        raise RuntimeError("Invalid monitor configuration") from None
+
+    if chat_id == 0:
+        raise RuntimeError("TELEGRAM_CHAT_ID is required")
+
+    if interval < 15:
+        raise RuntimeError("Polling interval must be at least 15 seconds")
+
+    state_path = Path(os.getenv("STATE_FILE", "data/state.json"))
+    state = load_state(state_path)
+
+    print("Tokenhol monitor started.", flush=True)
+    print(f"Polling interval: {interval}s", flush=True)
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        while True:
+            try:
+                limits = await read_rate_limits()
+            except (RuntimeError, OSError, TimeoutError) as exc:
+                print(
+                    f"[WARN] Codex request failed: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                await asyncio.sleep(interval)
+                continue
+
+            now = int(time.time())
+
+            for limit in limits:
+                key = str(limit.duration_minutes)
+                previous = state.get(key)
+
+                next_reset, due = plan_reset(previous, limit, now)
+
+                if due and previous is not None:
+                    try:
+                        await send_telegram(
+                            client,
+                            token,
+                            chat_id,
+                            reset_message(limit, previous),
+                        )
+                    except RuntimeError as exc:
+                        print(
+                            f"[WARN] {exc}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        continue
+
+                    print(
+                        f"[SENT] {limit.name} reset notification",
+                        flush=True,
+                    )
+
+                if next_reset != previous:
+                    if next_reset is None:
+                        state.pop(key, None)
+                    else:
+                        state[key] = next_reset
+
+                    save_state(state_path, state)
+
+                    if next_reset is not None:
+                        print(
+                            f"[TRACKING] {limit.name}: "
+                            f"{format_reset(next_reset)}",
+                            flush=True,
+                        )
+
+            # Wake up at the nearest reset rather than waiting
+            # for the entire polling interval.
+            delays = [
+                timestamp - time.time()
+                for timestamp in state.values()
+                if timestamp > time.time()
+            ]
+
+            delay = max(1, min([interval, *delays]))
+
+            await asyncio.sleep(delay)
+
+
+def print_limits() -> None:
     print(f"Tokenhol v{__version__}")
     print("Stay sober until your limits reset.")
     print()
@@ -249,6 +527,46 @@ def main() -> None:
         print(f"  Remaining: {max(0, 100 - limit.used_percent)}%")
         print(f"  Resets at: {format_reset(limit.resets_at)}")
         print()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Tokenhol - Codex reset notifier"
+    )
+
+    parser.add_argument(
+        "--monitor",
+        action="store_true",
+        help="Run continuous monitoring",
+    )
+
+    parser.add_argument(
+        "--telegram-test",
+        action="store_true",
+        help="Send a test Telegram notification",
+    )
+
+    args = parser.parse_args()
+
+    if args.monitor and args.telegram_test:
+        parser.error("Choose either --monitor or --telegram-test")
+
+    try:
+        load_env()
+
+        if args.telegram_test:
+            asyncio.run(telegram_test())
+        elif args.monitor:
+            asyncio.run(monitor())
+        else:
+            print_limits()
+
+    except KeyboardInterrupt:
+        print("\nTokenhol stopped.")
+
+    except (RuntimeError, OSError, TimeoutError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

@@ -28,3 +28,8 @@ data/
 .vscode/
 .DS_Store
 Thumbs.db
+
+
+# Telegram session credentials
+*.session
+*.session-*
