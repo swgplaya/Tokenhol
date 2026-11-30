@@ -12,6 +12,7 @@ usage limit resets.
 - Persistent JSON notification state.
 - Official Codex App Server integration.
 - Telegram Bot API integration.
+- Optional GIF animation after each reset notification.
 - Docker Compose deployment.
 
 No database. No Telegram bot framework. No separate OpenAI API key.
@@ -35,6 +36,10 @@ nano .env
 ```
 
 Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.
+
+Optionally, set TELEGRAM_ANIMATION_FILE_ID to send a
+Telegram animation after every reset notification.
+The animation must be accessible to your bot.
 
 Build the image:
 

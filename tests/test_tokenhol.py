@@ -205,3 +205,80 @@ def test_confirmed_reset_not_repeated():
 
     assert notify
     assert plan_reset(pending, limit, 1501) == (3000, False)
+
+
+def test_animation_disabled(monkeypatch):
+    import asyncio
+
+    import httpx
+
+    from tokenhol import send_animation
+
+    monkeypatch.delenv("TELEGRAM_ANIMATION_FILE_ID", raising=False)
+
+    def handler(request):
+        pytest.fail("No request expected")
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler),
+        ) as client:
+            assert not await send_animation(client, "test-token", 123)
+
+    asyncio.run(run())
+
+
+def test_send_animation(monkeypatch):
+    import asyncio
+    import json
+
+    import httpx
+
+    from tokenhol import send_animation
+
+    monkeypatch.setenv(
+        "TELEGRAM_ANIMATION_FILE_ID", "test-animation-id"
+    )
+
+    def handler(request):
+        assert request.method == "POST"
+        assert request.url.path.endswith("/sendAnimation")
+
+        assert json.loads(request.content) == {
+            "chat_id": 123,
+            "animation": "test-animation-id",
+        }
+
+        return httpx.Response(200, json={"ok": True})
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler),
+        ) as client:
+            assert await send_animation(client, "test-token", 123)
+
+    asyncio.run(run())
+
+
+def test_animation_failure(monkeypatch):
+    import asyncio
+
+    import httpx
+
+    from tokenhol import send_animation
+
+    monkeypatch.setenv(
+        "TELEGRAM_ANIMATION_FILE_ID", "invalid-animation-id"
+    )
+
+    def handler(request):
+        return httpx.Response(400, json={"ok": False})
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler),
+        ) as client:
+            with pytest.raises(RuntimeError, match="animation HTTP error"):
+                await send_animation(client, "test-token", 123)
+
+    asyncio.run(run())

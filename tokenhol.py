@@ -248,6 +248,7 @@ def load_env() -> None:
         "CODEX_EXECUTABLE",
         "POLL_INTERVAL_SECONDS",
         "STATE_FILE",
+        "TELEGRAM_ANIMATION_FILE_ID",
     }
 
     for line in path.read_text(encoding="utf-8-sig").splitlines():
@@ -397,6 +398,51 @@ async def send_telegram(
         raise RuntimeError("Telegram rejected the message")
 
 
+async def send_animation(
+    client: httpx.AsyncClient,
+    token: str,
+    chat_id: int,
+) -> bool:
+    """Send an optional Telegram animation by file ID."""
+
+    file_id = os.getenv(
+        "TELEGRAM_ANIMATION_FILE_ID", ""
+    ).strip()
+
+    if not file_id:
+        return False
+
+    url = f"https://api.telegram.org/bot{token}/sendAnimation"
+
+    try:
+        response = await client.post(
+            url,
+            json={
+                "chat_id": chat_id,
+                "animation": file_id,
+            },
+        )
+
+        response.raise_for_status()
+        result = response.json()
+
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        raise RuntimeError(
+            f"Telegram animation HTTP error: {status}"
+        ) from None
+
+    except (httpx.RequestError, ValueError):
+        raise RuntimeError(
+            "Telegram animation request failed"
+        ) from None
+
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        raise RuntimeError("Telegram rejected the animation")
+
+    return True
+
+
 async def telegram_test() -> None:
     """Test Telegram Bot API connectivity."""
 
@@ -418,6 +464,9 @@ async def telegram_test() -> None:
             "Tokenhol is alive!\n\n"
             "Stay sober until your limits reset.",
         )
+
+        if await send_animation(client, token, chat_id):
+            print("Test animation sent successfully.", flush=True)
 
     print("Test notification sent successfully.", flush=True)
 
@@ -502,6 +551,20 @@ async def monitor() -> None:
                         print(
                             f"[TRACKING] {limit.name}: "
                             f"{format_reset(next_reset)}",
+                            flush=True,
+                        )
+
+                if due and previous is not None:
+                    try:
+                        if await send_animation(client, token, chat_id):
+                            print(
+                                f"[SENT] {limit.name} reset animation",
+                                flush=True,
+                            )
+                    except RuntimeError as exc:
+                        print(
+                            f"[WARN] {exc}",
+                            file=sys.stderr,
                             flush=True,
                         )
 
