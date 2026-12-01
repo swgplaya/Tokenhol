@@ -8,6 +8,7 @@ usage limit resets.
 ## Features
 
 - Five-hour and weekly Codex usage limit monitoring.
+- Adaptive polling with reset-aware scheduling.
 - Notifications after confirmed limit resets.
 - Persistent JSON notification state.
 - Official Codex App Server integration.
@@ -73,6 +74,33 @@ Start the monitor:
 docker compose up -d
 docker compose logs -f tokenhol
 ```
+
+## Adaptive polling
+
+Tokenhol dynamically adjusts its polling interval according
+to the nearest known reset deadline.
+
+With the default configuration:
+
+| Condition | Polling interval |
+|---|---|
+| Unknown reset time | 5 minutes |
+| More than one hour before reset | Up to 30 minutes |
+| Within one hour of reset | Up to 5 minutes |
+| Imminent reset | At the reset deadline |
+| Awaiting reset confirmation | 15 seconds |
+| Confirmation delayed over 10 minutes | 5 minutes |
+| Codex request failure | Up to 60 seconds |
+
+The shortest applicable interval across all usage windows
+is selected automatically.
+
+POLL_INTERVAL_SECONDS controls the base interval.
+No additional configuration is required.
+
+Notifications are sent only after reset confirmation.
+The scheduler does not submit AI generation requests.
+
 
 ## Management
 

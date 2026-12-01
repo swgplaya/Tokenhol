@@ -282,3 +282,96 @@ def test_animation_failure(monkeypatch):
                 await send_animation(client, "test-token", 123)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("state", "interval", "failed", "expected"),
+    [
+        # Unknown reset times.
+        ({}, 300, False, 300),
+
+        # Both resets are far away.
+        (
+            {"300": 8200, "10080": 600000},
+            300, False, 1800,
+        ),
+
+        # Wake up at the one-hour boundary.
+        (
+            {"300": 4700, "10080": 600000},
+            300, False, 100,
+        ),
+
+        # Exactly one hour before reset.
+        (
+            {"300": 4600, "10080": 600000},
+            300, False, 300,
+        ),
+
+        # Wake up at the reset deadline.
+        (
+            {"300": 1120, "10080": 600000},
+            300, False, 120,
+        ),
+
+        # Reset deadline reached.
+        (
+            {"300": 1000, "10080": 600000},
+            300, False, 15,
+        ),
+
+        # Ten-minute confirmation grace period.
+        (
+            {"300": 400, "10080": 600000},
+            300, False, 15,
+        ),
+
+        # Return to normal polling after the grace period.
+        (
+            {"300": 399, "10080": 600000},
+            300, False, 300,
+        ),
+
+        # One usage window is unknown.
+        ({"300": 8200}, 300, False, 300),
+
+        # Weekly limit resets first.
+        (
+            {"300": 8200, "10080": 1005},
+            300, False, 5,
+        ),
+
+        # Network failure during slow polling.
+        (
+            {"300": 8200, "10080": 600000},
+            300, True, 60,
+        ),
+
+        # Network failure at the reset deadline.
+        (
+            {"300": 1000, "10080": 600000},
+            300, True, 15,
+        ),
+
+        # Custom base interval.
+        (
+            {"300": 1500, "10080": 600000},
+            120, False, 120,
+        ),
+
+        # Respect another imminent deadline.
+        (
+            {"300": 1000, "10080": 1001},
+            300, False, 1,
+        ),
+    ],
+)
+def test_adaptive_polling(state, interval, failed, expected):
+    from tokenhol import next_poll_delay
+
+    assert next_poll_delay(
+        state,
+        now=1000,
+        interval=interval,
+        failed=failed,
+    ) == expected

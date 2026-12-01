@@ -471,6 +471,49 @@ async def telegram_test() -> None:
     print("Test notification sent successfully.", flush=True)
 
 
+def next_poll_delay(
+    state: dict[str, int],
+    now: float,
+    interval: int,
+    *,
+    failed: bool = False,
+) -> float:
+    """Calculate the next polling delay from known reset times."""
+
+    delays: list[float] = []
+
+    for duration in WINDOW_NAMES:
+        timestamp = state.get(str(duration))
+
+        # Discover missing or inactive windows at the base interval.
+        if timestamp is None:
+            delays.append(interval)
+            continue
+
+        remaining = timestamp - now
+
+        if remaining <= 0:
+            # Retry frequently for ten minutes after the deadline.
+            delays.append(15 if remaining >= -600 else interval)
+
+        elif remaining <= 3600:
+            # Wake up at the exact reset time when possible.
+            delays.append(min(interval, remaining))
+
+        else:
+            # Poll less often, but wake up at the one-hour boundary.
+            delays.append(
+                min(max(1800, interval), remaining - 3600)
+            )
+
+    if failed:
+        # Recover promptly from network and RPC failures.
+        delays.append(min(interval, 60))
+
+    # Prevent a busy loop.
+    return max(1.0, min(delays))
+
+
 async def monitor() -> None:
     """Monitor Codex reset timestamps and notify Telegram."""
 
@@ -495,7 +538,8 @@ async def monitor() -> None:
     state = load_state(state_path)
 
     print("Tokenhol monitor started.", flush=True)
-    print(f"Polling interval: {interval}s", flush=True)
+    print("Polling mode: adaptive", flush=True)
+    print(f"Base polling interval: {interval}s", flush=True)
 
     async with httpx.AsyncClient(timeout=15.0) as client:
         while True:
@@ -507,7 +551,19 @@ async def monitor() -> None:
                     file=sys.stderr,
                     flush=True,
                 )
-                await asyncio.sleep(interval)
+                delay = next_poll_delay(
+                    state,
+                    time.time(),
+                    interval,
+                    failed=True,
+                )
+
+                print(
+                    f"[RETRY] Next check in {delay:.1f}s",
+                    flush=True,
+                )
+
+                await asyncio.sleep(delay)
                 continue
 
             now = int(time.time())
@@ -568,15 +624,16 @@ async def monitor() -> None:
                             flush=True,
                         )
 
-            # Wake up at the nearest reset rather than waiting
-            # for the entire polling interval.
-            delays = [
-                timestamp - time.time()
-                for timestamp in state.values()
-                if timestamp > time.time()
-            ]
+            delay = next_poll_delay(
+                state,
+                time.time(),
+                interval,
+            )
 
-            delay = max(1, min([interval, *delays]))
+            print(
+                f"[POLL] Next check in {delay:.1f}s",
+                flush=True,
+            )
 
             await asyncio.sleep(delay)
 
