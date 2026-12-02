@@ -2,6 +2,7 @@ import pytest
 
 from tokenhol import (
     RateLimit,
+    WindowState,
     __version__,
     format_reset,
     load_state,
@@ -152,7 +153,10 @@ def test_unused_window():
 
 def test_state_roundtrip(tmp_path):
     path = tmp_path / "data" / "state.json"
-    state = {"300": 2000, "10080": 3000}
+    state = {
+        "300": WindowState(2000, 2000, 75),
+        "10080": WindowState(None, None, 0),
+    }
 
     assert load_state(path) == {}
 
@@ -375,3 +379,130 @@ def test_adaptive_polling(state, interval, failed, expected):
         interval=interval,
         failed=failed,
     ) == expected
+
+
+@pytest.mark.parametrize("duration", [300, 10080])
+@pytest.mark.parametrize("current", [None, 2000, 3000])
+def test_early_full_reset(duration, current):
+    limit = RateLimit(duration, 0, current)
+    assert plan_reset(
+        2000, limit, 1000, previous_used=90, previous_observed_reset=2000,
+    ) == (None, True)
+
+
+@pytest.mark.parametrize("duration", [300, 10080])
+def test_early_reset_after_new_usage(duration):
+    limit = RateLimit(duration, 5, 3000)
+    assert plan_reset(
+        2000, limit, 1000, previous_used=90, previous_observed_reset=2000,
+    ) == (3000, True)
+
+
+def test_early_reset_without_pending_deadline():
+    limit = RateLimit(300, 5, 3000)
+    assert plan_reset(
+        None, limit, 1000, previous_used=90, previous_observed_reset=2000,
+    ) == (3000, True)
+
+
+@pytest.mark.parametrize("used, current", [(90, 3000), (89, 2001), (89, None)])
+def test_early_reset_requires_usage_recovery_and_new_window(used, current):
+    limit = RateLimit(300, used, current)
+    assert not plan_reset(
+        2000, limit, 1000, previous_used=90, previous_observed_reset=2000,
+    )[1]
+
+
+def test_small_deadline_drift_after_deadline():
+    limit = RateLimit(300, 90, 2001)
+    assert plan_reset(
+        2000, limit, 2000, previous_used=90, previous_observed_reset=2000,
+    ) == (2000, False)
+
+
+def test_legacy_state_migration(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text('{"300": 2000, "10080": 3000}', encoding="utf-8")
+    state = load_state(path)
+    assert state == {
+        "300": WindowState(pending_reset=2000),
+        "10080": WindowState(pending_reset=3000),
+    }
+    save_state(path, state)
+    assert load_state(path) == state
+
+
+@pytest.mark.parametrize("data", [
+    '{"version": 3, "windows": {}}',
+    '{"version": 2, "windows": {"300": {"pending_reset": true, '
+    '"observed_reset": null, "used_percent": 20}}}',
+    '{"version": 2, "windows": {"300": {"pending_reset": null, '
+    '"observed_reset": null, "used_percent": -1}}}',
+])
+def test_invalid_versioned_state(tmp_path, data):
+    path = tmp_path / "state.json"
+    path.write_text(data, encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        load_state(path)
+
+
+def test_monitor_persists_observations_and_detects_both_resets(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    import tokenhol
+
+    path = tmp_path / "state.json"
+    monkeypatch.setenv("STATE_FILE", str(path))
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "123")
+    monkeypatch.setenv("POLL_INTERVAL_SECONDS", "300")
+    monkeypatch.setattr(tokenhol, "time", SimpleNamespace(time=lambda: 1000))
+    messages = []
+    animations = []
+
+    class EndPoll(Exception):
+        pass
+
+    async def end_poll(delay):
+        raise EndPoll
+
+    async def send(client, token, chat_id, message):
+        messages.append(message)
+
+    async def animation(client, token, chat_id):
+        animations.append(chat_id)
+        return True
+
+    monkeypatch.setattr(tokenhol.asyncio, "sleep", end_poll)
+    monkeypatch.setattr(tokenhol, "send_telegram", send)
+    monkeypatch.setattr(tokenhol, "send_animation", animation)
+
+    def poll(limits):
+        async def read():
+            return limits
+
+        monkeypatch.setattr(tokenhol, "read_rate_limits", read)
+        with pytest.raises(EndPoll):
+            asyncio.run(tokenhol.monitor())
+
+    # First observation must not notify. A later invocation reloads from disk.
+    poll([RateLimit(300, 90, 2000), RateLimit(10080, 80, 5000)])
+    assert not messages
+    assert load_state(path)["300"].used_percent == 90
+    fresh = [RateLimit(300, 3, 3000), RateLimit(10080, 0, None)]
+    poll(fresh)
+    assert len(messages) == 2
+    assert "5-hour" in messages[0]
+    assert "Weekly" in messages[1]
+    assert animations == [123, 123]
+    assert load_state(path)["10080"].used_percent == 0
+    poll(fresh)
+    assert len(messages) == 2
+    assert len(animations) == 2
+
+
+@pytest.mark.parametrize("timestamp", [0, -1])
+def test_nonpositive_reset_timestamp_is_unknown(timestamp):
+    result = {"rateLimits": {"primary": make_window(300, resets_at=timestamp)}}
+    assert parse_rate_limits(result)[0].resets_at is None

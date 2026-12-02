@@ -8,7 +8,7 @@ import shutil
 import sys
 import time
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -22,6 +22,8 @@ WINDOW_NAMES = {
 }
 
 RPC_TIMEOUT = 30
+RESET_TIMESTAMP_TOLERANCE = 60
+STATE_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,9 @@ def parse_rate_limits(result: dict) -> list[RateLimit]:
 
         if resets_at is not None and type(resets_at) is not int:
             raise RuntimeError("Invalid reset timestamp")
+
+        if resets_at is not None and resets_at <= 0:
+            resets_at = None
 
         limits[duration] = RateLimit(
             duration_minutes=duration,
@@ -269,8 +274,15 @@ def load_env() -> None:
             os.environ.setdefault(key, value)
 
 
-def load_state(path: Path) -> dict[str, int]:
-    """Load pending reset timestamps."""
+@dataclass(frozen=True)
+class WindowState:
+    pending_reset: int | None = None
+    observed_reset: int | None = None
+    used_percent: int | None = None
+
+
+def load_state(path: Path) -> dict[str, WindowState]:
+    """Load persisted observations, including legacy deadline-only files."""
 
     try:
         raw = path.read_text(encoding="utf-8")
@@ -278,53 +290,108 @@ def load_state(path: Path) -> dict[str, int]:
         return {}
 
     try:
-        state = json.loads(raw)
+        payload = json.loads(raw)
     except ValueError:
         raise RuntimeError("Invalid state file") from None
 
-    if not isinstance(state, dict):
+    if not isinstance(payload, dict):
         raise RuntimeError("Invalid state file")
 
-    for key, value in state.items():
-        if key not in {"300", "10080"}:
+    legacy = "version" not in payload
+    if legacy:
+        windows = payload
+    else:
+        if type(payload["version"]) is not int or payload["version"] != STATE_VERSION:
+            raise RuntimeError("Unsupported state version")
+        windows = payload.get("windows")
+        if not isinstance(windows, dict):
+            raise RuntimeError("Invalid state windows")
+
+    state = {}
+    for key, value in windows.items():
+        if key not in {str(duration) for duration in WINDOW_NAMES}:
             raise RuntimeError("Invalid state window")
 
-        if type(value) is not int or value <= 0:
-            raise RuntimeError("Invalid state timestamp")
+        if legacy:
+            if type(value) is not int or value <= 0:
+                raise RuntimeError("Invalid state timestamp")
+            state[key] = WindowState(pending_reset=value)
+            continue
+
+        if not isinstance(value, dict) or set(value) != {
+            "pending_reset", "observed_reset", "used_percent"
+        }:
+            raise RuntimeError("Invalid window state")
+
+        for field in ("pending_reset", "observed_reset"):
+            timestamp = value[field]
+            if timestamp is not None and (type(timestamp) is not int or timestamp <= 0):
+                raise RuntimeError("Invalid state timestamp")
+
+        used = value["used_percent"]
+        if used is not None and (type(used) is not int or used < 0):
+            raise RuntimeError("Invalid state usage percentage")
+
+        state[key] = WindowState(**value)
 
     return state
 
 
-def save_state(path: Path, state: dict[str, int]) -> None:
-    """Persist state using atomic file replacement."""
+def save_state(path: Path, state: dict[str, WindowState]) -> None:
+    """Persist deadlines and observations together using atomic replacement."""
 
     path.parent.mkdir(parents=True, exist_ok=True)
-
     temporary = path.with_name(path.name + ".tmp")
-
+    payload = {
+        "version": STATE_VERSION,
+        "windows": {key: asdict(value) for key, value in state.items()},
+    }
     temporary.write_text(
-        json.dumps(state, indent=2) + "\n",
+        json.dumps(payload, indent=2) + "\n",
         encoding="utf-8",
     )
-
     os.replace(temporary, path)
+
+
+def pending_deadlines(state: dict[str, WindowState]) -> dict[str, int]:
+    """Project persisted state onto the existing adaptive scheduler."""
+
+    return {
+        key: window.pending_reset
+        for key, window in state.items()
+        if window.pending_reset is not None
+    }
 
 
 def plan_reset(
     previous: int | None,
     limit: RateLimit,
     now: int,
+    *,
+    previous_used: int | None = None,
+    previous_observed_reset: int | None = None,
 ) -> tuple[int | None, bool]:
-    """Track pending resets and wait for confirmation."""
+    """Detect scheduled resets and early recovery from observed usage."""
 
     current = limit.resets_at
     due = previous is not None and previous <= now
+    reference = previous_observed_reset if previous_observed_reset is not None else previous
+    usage_decreased = previous_used is not None and limit.used_percent < previous_used
+    window_changed = (
+        reference is not None
+        and current is not None
+        and current > now
+        and abs(current - reference) > RESET_TIMESTAMP_TOLERANCE
+    )
+    recovered = usage_decreased and (limit.used_percent == 0 or window_changed)
 
-    if due:
-        confirmed = limit.used_percent == 0 or (
-            current is not None
+    if due or recovered:
+        confirmed = recovered or limit.used_percent == 0 or (
+            previous is not None
+            and previous <= now
+            and current is not None
             and current > now
-            and current > previous
+            and current > previous + RESET_TIMESTAMP_TOLERANCE
         )
 
         if not confirmed:
@@ -515,7 +582,7 @@ def next_poll_delay(
 
 
 async def monitor() -> None:
-    """Monitor Codex reset timestamps and notify Telegram."""
+    """Monitor Codex usage and reset timestamps; notify Telegram."""
 
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 
@@ -552,7 +619,7 @@ async def monitor() -> None:
                     flush=True,
                 )
                 delay = next_poll_delay(
-                    state,
+                    pending_deadlines(state),
                     time.time(),
                     interval,
                     failed=True,
@@ -570,11 +637,27 @@ async def monitor() -> None:
 
             for limit in limits:
                 key = str(limit.duration_minutes)
-                previous = state.get(key)
+                previous = state.get(key, WindowState())
+                next_reset, due = plan_reset(
+                    previous.pending_reset,
+                    limit,
+                    now,
+                    previous_used=previous.used_percent,
+                    previous_observed_reset=previous.observed_reset,
+                )
+                snapshot = WindowState(next_reset, limit.resets_at, limit.used_percent)
 
-                next_reset, due = plan_reset(previous, limit, now)
+                if (
+                    previous.observed_reset != limit.resets_at
+                    or previous.used_percent != limit.used_percent
+                ):
+                    print(
+                        f"[OBSERVED] {limit.name}: used={limit.used_percent}%, "
+                        f"resetsAt={format_reset(limit.resets_at)}",
+                        flush=True,
+                    )
 
-                if due and previous is not None:
+                if due:
                     try:
                         await send_telegram(
                             client,
@@ -595,22 +678,18 @@ async def monitor() -> None:
                         flush=True,
                     )
 
-                if next_reset != previous:
-                    if next_reset is None:
-                        state.pop(key, None)
-                    else:
-                        state[key] = next_reset
-
+                if snapshot != previous:
+                    state[key] = snapshot
                     save_state(state_path, state)
 
-                    if next_reset is not None:
+                    if next_reset is not None and next_reset != previous.pending_reset:
                         print(
                             f"[TRACKING] {limit.name}: "
                             f"{format_reset(next_reset)}",
                             flush=True,
                         )
 
-                if due and previous is not None:
+                if due:
                     try:
                         if await send_animation(client, token, chat_id):
                             print(
@@ -625,7 +704,7 @@ async def monitor() -> None:
                         )
 
             delay = next_poll_delay(
-                state,
+                pending_deadlines(state),
                 time.time(),
                 interval,
             )

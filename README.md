@@ -9,7 +9,7 @@ usage limit resets.
 
 - Five-hour and weekly Codex usage limit monitoring.
 - Adaptive polling with reset-aware scheduling.
-- Notifications after confirmed limit resets.
+- Notifications after scheduled resets and detected early limit recovery.
 - Persistent JSON notification state.
 - Official Codex App Server integration.
 - Telegram Bot API integration.
@@ -98,8 +98,18 @@ is selected automatically.
 POLL_INTERVAL_SECONDS controls the base interval.
 No additional configuration is required.
 
-Notifications are sent only after reset confirmation.
-The scheduler does not submit AI generation requests.
+Scheduled notifications wait for confirmation. Tokenhol also detects early
+recovery when observed usage falls to zero, or when usage decreases and the
+next reset timestamp moves by more than 60 seconds. Small timestamp shifts
+alone do not trigger early reset alerts.
+
+The last observed usage and timestamps are saved alongside the pending reset
+deadlines in the persistent state file. Existing deadline-only state files are
+read automatically; the new format is written after the first changed
+observation. Early reset detection requires a prior usage observation and is
+heuristic: resets between polls can be missed if usage recovers to or exceeds
+the previous observed value before the next check. Polling intervals are
+unchanged. The scheduler does not submit AI generation requests.
 
 
 ## Management
