@@ -153,3 +153,32 @@ python -m pytest -v
 ## License
 
 MIT
+
+## Task completion notifications (optional)
+
+The receiver runs in a separate container without the Codex credential volume.
+It only accepts signed completion events and sends a fixed message to the
+configured Telegram chat. The main monitor does not need to be restarted.
+
+From the repository directory on the server, create a separate private key file:
+
+```bash
+(umask 077; set -C; printf 'TASK_NOTIFY_KEY=%s\n' "$(openssl rand -hex 32)" > .env.notify)
+docker compose -p tokenhol-notify -f compose.notify.yaml up -d --build
+```
+
+Keep `.env.notify` private. Do not commit it. The original `.env` supplies the
+Telegram token and chat ID. The receiver listens on `127.0.0.1:18765` only.
+To connect external clients, configure an HTTPS reverse proxy with request
+size limits, connection limits and timeouts; never publish the raw HTTP port.
+
+POST `/v1/events` with a UTF-8 JSON object containing only `event` (the string
+`codex.turn.completed`) and `event_id` (a canonical random UUID v4).
+Send `X-Tokenhol-Timestamp` (Unix seconds) and `X-Tokenhol-Signature` (lowercase
+hex HMAC-SHA256 of timestamp + `.` + exact raw body bytes). Decode the 64-hex
+key to 32 bytes before signing. Requests outside a five-minute clock window
+are rejected. Accepted IDs are retained for 15 minutes; the same signed
+request cannot be used twice in its validity window. At most ten events per
+minute are accepted. Each accepted event reserves one delivery attempt before
+contacting Telegram: uncertain or failed deliveries are not automatically
+retried to avoid duplicates. No task text or project paths are transmitted.
