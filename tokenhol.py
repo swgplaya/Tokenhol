@@ -420,16 +420,11 @@ def plan_reset(
 
 
 def reset_message(limit: RateLimit) -> str:
-    """Format a confirmed reset notification."""
-
-    remaining = max(0, 100 - limit.used_percent)
-
-    return (
-        "Tokenhol\n\n"
-        f"{limit.name} Codex limit reset!\n"
-        f"Remaining: {remaining}%\n\n"
-        "Time to relapse responsibly."
-    )
+    """Format a reset notification in Russian."""
+    return {
+        300: "5-часовой лимит Codex сброшен!",
+        10080: "Недельный лимит Codex сброшен!",
+    }[limit.duration_minutes]
 
 
 async def send_telegram(
@@ -469,12 +464,12 @@ async def send_animation(
     client: httpx.AsyncClient,
     token: str,
     chat_id: int,
+    *,
+    env_name: str = "TELEGRAM_ANIMATION_FILE_ID",
 ) -> bool:
     """Send an optional Telegram animation by file ID."""
 
-    file_id = os.getenv(
-        "TELEGRAM_ANIMATION_FILE_ID", ""
-    ).strip()
+    file_id = os.getenv(env_name, "").strip()
 
     if not file_id:
         return False

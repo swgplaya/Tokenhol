@@ -182,3 +182,18 @@ request cannot be used twice in its validity window. At most ten events per
 minute are accepted. Each accepted event reserves one delivery attempt before
 contacting Telegram: uncertain or failed deliveries are not automatically
 retried to avoid duplicates. No task text or project paths are transmitted.
+
+## Notification messages
+
+Reset alerts use Russian one-line messages and the existing optional
+`TELEGRAM_ANIMATION_FILE_ID` in `.env`.
+
+For the task notification service, optionally set
+`TELEGRAM_TASK_ANIMATION_FILE_ID` in `.env.notify` to a separate Telegram
+animation ID for completion alerts and `TELEGRAM_PERMISSION_ANIMATION_FILE_ID`
+for permission alerts. Each animation is optional; if omitted, only the text
+is sent. The API accepts the signed
+`codex.turn.completed` and `codex.permission.requested` event types.
+Local Codex hook setup is required to send these events automatically.
+A completion alert does not independently verify that all task requirements
+were fulfilled. No prompt or tool arguments are transmitted.

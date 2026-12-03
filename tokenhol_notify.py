@@ -14,7 +14,12 @@ from uuid import UUID
 import httpx
 from aiohttp import web
 
-from tokenhol import send_telegram
+from tokenhol import send_animation, send_telegram
+
+EVENT_MESSAGES = {
+    "codex.turn.completed": "Codex завершил выполнение задачи!",
+    "codex.permission.requested": "Codex запрашивает разрешение!",
+}
 
 MAX_SKEW = 300
 REPLAY_TTL = 900
@@ -62,7 +67,8 @@ async def receive_event(request: web.Request) -> web.Response:
         event = json.loads(body)
         if not isinstance(event, dict) or set(event) != {"event", "event_id"}:
             raise ValueError
-        if event["event"] != "codex.turn.completed":
+        event_type = event["event"]
+        if not isinstance(event_type, str) or event_type not in EVENT_MESSAGES:
             raise ValueError
         event_id = event["event_id"]
         if not isinstance(event_id, str) or str(UUID(event_id, version=4)) != event_id:
@@ -78,11 +84,11 @@ async def receive_event(request: web.Request) -> web.Response:
     if result == "rate_limited":
         return web.json_response({"error": "rate limited"}, status=429)
     try:
-        await request.app[SENDER]()
+        await request.app[SENDER](event_type)
     except (RuntimeError, httpx.HTTPError, TimeoutError):
         print("[WARN] Task notification delivery failed", flush=True)
         return web.json_response({"error": "delivery failed"}, status=502)
-    print("[SENT] Codex turn completion", flush=True)
+    print(f"[SENT] {event_type}", flush=True)
     return web.json_response({"ok": True})
 
 
@@ -93,6 +99,22 @@ def create_app(key: bytes, path: Path, sender) -> web.Application:
     app[SENDER] = sender
     app.router.add_post("/v1/events", receive_event)
     return app
+
+
+async def deliver_event(
+    client: httpx.AsyncClient, token: str, chat_id: int, event_type: str,
+) -> None:
+    """Send fixed server-side text and the matching optional animation."""
+    await send_telegram(client, token, chat_id, EVENT_MESSAGES[event_type])
+    env_name = {
+        "codex.turn.completed": "TELEGRAM_TASK_ANIMATION_FILE_ID",
+        "codex.permission.requested": "TELEGRAM_PERMISSION_ANIMATION_FILE_ID",
+    }[event_type]
+    try:
+        await send_animation(client, token, chat_id, env_name=env_name)
+    except RuntimeError:
+        # Text already delivered. Do not retry the whole event.
+        print(f"[WARN] Animation delivery failed for {event_type}", flush=True)
 
 
 def main() -> None:
@@ -107,12 +129,9 @@ def main() -> None:
     path = Path("/app/data/events.sqlite3")
     os.umask(0o077)
 
-    async def sender():
+    async def sender(event_type):
         async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
-            await send_telegram(
-                client, token, chat_id,
-                "Tokenhol\n\nCodex finished its current turn.\nCheck the result in Codex.",
-            )
+            await deliver_event(client, token, chat_id, event_type)
 
     web.run_app(create_app(bytes.fromhex(key), path, sender), host="0.0.0.0",
                 port=8765, access_log=None, print=None, shutdown_timeout=15)

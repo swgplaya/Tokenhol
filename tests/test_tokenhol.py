@@ -493,8 +493,8 @@ def test_monitor_persists_observations_and_detects_both_resets(tmp_path, monkeyp
     fresh = [RateLimit(300, 3, 3000), RateLimit(10080, 0, None)]
     poll(fresh)
     assert len(messages) == 2
-    assert "5-hour" in messages[0]
-    assert "Weekly" in messages[1]
+    assert "5-часовой лимит Codex сброшен!" in messages[0]
+    assert "Недельный лимит Codex сброшен!" in messages[1]
     assert animations == [123, 123]
     assert load_state(path)["10080"].used_percent == 0
     poll(fresh)
