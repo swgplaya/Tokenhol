@@ -33,7 +33,7 @@ RUN groupadd --gid 10001 tokenhol \
 
 WORKDIR /app
 
-COPY pyproject.toml README.md LICENSE tokenhol.py ./
+COPY pyproject.toml README.md LICENSE tokenhol.py yandex_notify.py ./
 
 RUN pip install --no-cache-dir . \
     && install -d -m 0700 -o tokenhol -g tokenhol \

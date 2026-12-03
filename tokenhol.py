@@ -14,6 +14,8 @@ from pathlib import Path
 
 import httpx
 
+from yandex_notify import notify_yandex
+
 __version__ = "0.1.0"
 
 WINDOW_NAMES = {
@@ -698,6 +700,9 @@ async def monitor() -> None:
                             flush=True,
                         )
 
+                    await notify_yandex(
+                        "5h" if limit.duration_minutes == 300 else "weekly"
+                    )
             delay = next_poll_delay(
                 pending_deadlines(state),
                 time.time(),

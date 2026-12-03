@@ -197,3 +197,36 @@ is sent. The API accepts the signed
 Local Codex hook setup is required to send these events automatically.
 A completion alert does not independently verify that all task requirements
 were fulfilled. No prompt or tool arguments are transmitted.
+
+## Optional Yandex Station voice notifications
+
+Create fixed spoken-phrase scenarios in the Home with Alice app and obtain a
+Yandex OAuth token with `iot:control` (also `iot:view` to discover scenario IDs).
+Tokenhol only invokes the configured scenario IDs using the official HTTPS API.
+
+In the server's private `.env`, configure `YANDEX_NOTIFY_ENABLED=true`,
+`YANDEX_OAUTH_TOKEN`, `YANDEX_SCENARIO_5H_RESET` and
+`YANDEX_SCENARIO_WEEKLY_RESET`. In the separate private `.env.notify`, configure
+`YANDEX_NOTIFY_ENABLED=true`, `YANDEX_OAUTH_TOKEN` and
+`YANDEX_SCENARIO_TASK_COMPLETED`. Each ID must be the scenario UUID, not its name.
+Missing IDs disable the corresponding event. Never commit either credentials file.
+
+Voice is opt-in. Volume and time-based behavior are managed in Home with
+Alice, not in Tokenhol. Permission requests are intentionally excluded.
+
+Voice delivery is best effort, after successful Telegram text delivery (and,
+for reset events, persisted state). It is attempted even if the optional GIF
+fails. Yandex failure does not invalidate Telegram delivery or retry a reset.
+The request has a five-second overall timeout and is not automatically retried.
+A successful API response means the scenario was accepted, not that audible
+playback was confirmed. No prompts, commands, or project paths are sent.
+
+After rebuilding both services, test their voice routing independently:
+
+```bash
+docker compose exec -T tokenhol python -m yandex_notify 5h
+docker compose exec -T tokenhol python -m yandex_notify weekly
+docker compose -p tokenhol-notify -f compose.notify.yaml exec -T task-notify python -m yandex_notify task
+```
+
+Existing Telegram tests, polling and hooks are unchanged. No additional public port or container is required.

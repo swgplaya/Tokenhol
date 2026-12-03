@@ -25,7 +25,7 @@ dev = [
 tokenhol = "tokenhol:main"
 
 [tool.setuptools]
-py-modules = ["tokenhol"]
+py-modules = ["tokenhol", "yandex_notify"]
 
 [tool.ruff]
 target-version = "py312"

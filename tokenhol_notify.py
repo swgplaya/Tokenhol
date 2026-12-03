@@ -15,6 +15,7 @@ import httpx
 from aiohttp import web
 
 from tokenhol import send_animation, send_telegram
+from yandex_notify import notify_yandex
 
 EVENT_MESSAGES = {
     "codex.turn.completed": "Codex завершил выполнение задачи!",
@@ -115,6 +116,8 @@ async def deliver_event(
     except RuntimeError:
         # Text already delivered. Do not retry the whole event.
         print(f"[WARN] Animation delivery failed for {event_type}", flush=True)
+    if event_type == "codex.turn.completed":
+        await notify_yandex("task")
 
 
 def main() -> None:
