@@ -87,7 +87,7 @@ def parse_rate_limits(result: dict) -> list[RateLimit]:
     )
 
 
-def codex_command() -> list[str]:
+def codex_cli(*args: str) -> list[str]:
     """Resolve Codex CLI on Windows and Linux."""
 
     executable = os.getenv("CODEX_EXECUTABLE", "codex")
@@ -97,8 +97,6 @@ def codex_command() -> list[str]:
         raise RuntimeError(
             "Codex CLI not found. Install Codex and check PATH."
         )
-
-    args = ["app-server", "--listen", "stdio://"]
 
     if os.name == "nt" and resolved.lower().endswith((".cmd", ".bat")):
         return [
@@ -110,6 +108,10 @@ def codex_command() -> list[str]:
         ]
 
     return [resolved, *args]
+
+
+def codex_command() -> list[str]:
+    return codex_cli("app-server", "--listen", "stdio://")
 
 
 async def send_rpc(
@@ -421,6 +423,14 @@ def plan_reset(
     return None, False
 
 
+def observe_window(previous: WindowState, limit: RateLimit, now: int) -> tuple[WindowState, bool]:
+    next_reset, due = plan_reset(
+        previous.pending_reset, limit, now, previous_used=previous.used_percent,
+        previous_observed_reset=previous.observed_reset,
+    )
+    return WindowState(next_reset, limit.resets_at, limit.used_percent), due
+
+
 def reset_message(limit: RateLimit) -> str:
     """Format a reset notification in Russian."""
     return {
@@ -635,14 +645,8 @@ async def monitor() -> None:
             for limit in limits:
                 key = str(limit.duration_minutes)
                 previous = state.get(key, WindowState())
-                next_reset, due = plan_reset(
-                    previous.pending_reset,
-                    limit,
-                    now,
-                    previous_used=previous.used_percent,
-                    previous_observed_reset=previous.observed_reset,
-                )
-                snapshot = WindowState(next_reset, limit.resets_at, limit.used_percent)
+                snapshot, due = observe_window(previous, limit, now)
+                next_reset = snapshot.pending_reset
 
                 if (
                     previous.observed_reset != limit.resets_at

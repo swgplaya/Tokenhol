@@ -15,6 +15,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+notify = [
+    "aiohttp>=3.12,<4",
+]
 dev = [
     "aiohttp>=3.12,<4",
     "pytest>=8,<10",
@@ -23,9 +26,15 @@ dev = [
 
 [project.scripts]
 tokenhol = "tokenhol:main"
+tokenhol-client = "tokenhol_client:main"
+tokenhol-limits = "tokenhol_limits:main"
+tokenhol-service = "tokenhol_service:main"
 
 [tool.setuptools]
-py-modules = ["tokenhol", "yandex_notify"]
+py-modules = [
+    "tokenhol", "yandex_notify", "tokenhol_notify", "tokenhol_store",
+    "tokenhol_service", "tokenhol_client", "tokenhol_limits",
+]
 
 [tool.ruff]
 target-version = "py312"
